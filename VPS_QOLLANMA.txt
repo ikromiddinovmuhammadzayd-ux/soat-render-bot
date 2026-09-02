@@ -1,0 +1,43 @@
+=====================================================
+   SOAT BOT - VPS SERVERGA O'RNATISH QO'LLANMASI (24/7/365)
+=====================================================
+
+Botni Linux (Ubuntu/Debian) VPS serverga 1 marta o'rnatib qo'ysangiz:
+- Kompyuteringizni o'chirsangiz ham bot 15 yillab TO'XTAMAY ishlaydi!
+- Millionlab odamlarga 24/7 tezkor xizmat ko'rsatadi!
+
+-----------------------------------------------------
+1-QADAM: VPS Server Olish
+-----------------------------------------------------
+Arzon va kuchli VPS provayderlar (oyiga 3$ - 5$):
+1. Hetzner.com (Eng tezkor va ishonchli)
+2. DigitalOcean.com
+3. Vultr.com
+
+Server operatsion tizimi: Ubuntu 22.04 LTS (yoki 24.04 LTS)
+
+-----------------------------------------------------
+2-QADAM: Bot Fayllarini Serverga Yuklash
+-----------------------------------------------------
+MobaXterm yoki PuTTY dasturi orqali VPS serveringizga bog'laning.
+
+Loyihangizdagi barcha fayllarni serverdagi `/root/soat_bot/` papkasiga tashlang.
+
+-----------------------------------------------------
+3-QADAM: Serverda 1 ta buyruqni ishga tushirish
+-----------------------------------------------------
+Server terminalida quyidagi buyruqni bosing:
+
+cd /root/soat_bot && bash deploy_vps.sh
+
+-----------------------------------------------------
+TAYYOR!
+-----------------------------------------------------
+Bot serverda `soatbot` servisi sifatida 24/7/365 uzluksiz rejimda ishlaydi.
+
+Foydali buyruqlar:
+- Bot holatini ko'rish: systemctl status soatbot
+- Botni qayta ishga tushirish: systemctl restart soatbot
+- Botni to'xtatish: systemctl stop soatbot
+- Loglarni ko'rish: journalctl -u soatbot -f
+=====================================================

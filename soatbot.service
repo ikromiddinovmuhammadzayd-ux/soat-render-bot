@@ -1,0 +1,14 @@
+[Unit]
+Description=Telegram Auto Clock Bot Service
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/soat_bot
+ExecStart=/root/soat_bot/venv/bin/python3 /root/soat_bot/bot.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

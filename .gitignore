@@ -1,0 +1,28 @@
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Pyrogram / Telethon sessions
+*.session
+*.session-journal
+
+# Database
+*.db
+*.db-wal
+*.db-shm
+
+# Logs
+*.log
+bot_log.txt
+
+# OS / IDE
+.vscode/
+.idea/
+.DS_Store
+
