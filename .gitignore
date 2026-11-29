@@ -3,6 +3,11 @@
 .env.local
 .env.*.local
 
+# Virtual environments
+.venv/
+venv/
+env/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
