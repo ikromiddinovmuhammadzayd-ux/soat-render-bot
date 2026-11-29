@@ -25,8 +25,7 @@ from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command, CommandStart, CommandObject
 from aiogram.types import (
     InlineKeyboardMarkup, InlineKeyboardButton,
-    ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove,
-    LabeledPrice, PreCheckoutQuery
+    ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove
 )
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -46,7 +45,12 @@ from telethon.errors import (
 )
 
 import config
-from runner import ClockEngine, init_db, get_tashkent_time_str, add_admin_chat, get_admin_chats, DB_PATH, get_db, cleanup_user_telegram_profile
+from runner import (
+    ClockEngine, init_db, get_tashkent_time_str, add_admin_chat, get_admin_chats,
+    DB_PATH, get_db, cleanup_user_telegram_profile,
+    get_all_tariffs, get_tariff_by_id, create_tariff, update_tariff, delete_tariff,
+    format_duration_uz, calculate_tariff_days
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
@@ -98,6 +102,16 @@ class SurveyState(StatesGroup):
     waiting_for_type = State()
     waiting_for_question = State()
     waiting_for_options = State()
+
+class TariffAdminState(StatesGroup):
+    waiting_for_name = State()
+    waiting_for_duration_type = State()
+    waiting_for_duration_value = State()
+    waiting_for_price = State()
+    editing_name = State()
+    editing_price = State()
+    editing_duration_type = State()
+    editing_duration_value = State()
 
 
 # --- ADMIN & VIP HELPERS ---
@@ -318,6 +332,7 @@ def build_clock_manage_keyboard(user_id: int) -> InlineKeyboardMarkup:
     user = get_user(user_id)
     is_connected = user is not None and user[1] is not None
     is_active = user[5] == 1 if (user and len(user) > 5) else False
+    is_vip = is_user_vip(user_id=user_id)
 
     buttons = []
     if not is_connected:
@@ -325,10 +340,15 @@ def build_clock_manage_keyboard(user_id: int) -> InlineKeyboardMarkup:
     else:
         status_text = "⏸ Soatni to'xtatish" if is_active else "▶️ Soatni yoqish"
         buttons.append([InlineKeyboardButton(text=status_text, callback_data="toggle_clock")])
-        buttons.append([
-            InlineKeyboardButton(text="🎨 Fontni tanlash", callback_data="menu_fonts"),
-            InlineKeyboardButton(text="📝 Bio (Reklama)", callback_data="menu_bio")
-        ])
+        if is_vip:
+            buttons.append([
+                InlineKeyboardButton(text="🎨 Fontni tanlash", callback_data="menu_fonts"),
+                InlineKeyboardButton(text="📝 Bio (Reklama)", callback_data="menu_bio")
+            ])
+        else:
+            buttons.append([
+                InlineKeyboardButton(text="⭐ VIP Tariflar (Fontlar & Bio)", callback_data="show_tariffs_alert")
+            ])
         buttons.append([
             InlineKeyboardButton(text="👤 Profil Ismi (Nik)", callback_data="menu_name"),
             InlineKeyboardButton(text="📊 Profil holati", callback_data="menu_status")
@@ -467,9 +487,14 @@ async def process_nick_name(message: types.Message, state: FSMContext):
     TEMP_NICK_CACHE[user_id] = [styled_text for _, styled_text in styled_pairs]
 
     buttons = []
-    for idx, (font_title, styled_text) in enumerate(styled_pairs):
-        btn_text = f"✨ {styled_text}"
-        buttons.append([InlineKeyboardButton(text=btn_text, callback_data=f"apply_nick:{idx}")])
+    for i in range(0, len(styled_pairs), 2):
+        row = []
+        _, styled1 = styled_pairs[i]
+        row.append(InlineKeyboardButton(text=f"✨ {styled1}", callback_data=f"apply_nick:{i}"))
+        if i + 1 < len(styled_pairs):
+            _, styled2 = styled_pairs[i + 1]
+            row.append(InlineKeyboardButton(text=f"✨ {styled2}", callback_data=f"apply_nick:{i+1}"))
+        buttons.append(row)
 
     buttons.append([InlineKeyboardButton(text="🔄 Boshqa ism yozish", callback_data="menu_nik_again")])
 
@@ -526,92 +551,116 @@ async def apply_nick_handler(callback: types.CallbackQuery):
             reply_markup=get_main_reply_keyboard(user_id=user_id, username=callback.from_user.username)
         )
 
-# --- TARIFLAR (RASM 2 MATNI ASOSIDA) ---
+# --- TARIFLAR (DINAMIK + QO'LDA TO'LOV) ---
 @dp.message(F.text == "Tariflar 🛍")
 async def menu_tariflar(message: types.Message):
+    tariffs = get_all_tariffs(only_active=True)
+
     text = (
         f"📋 <b>Tariflar haqida ma'lumot:</b>\n\n"
-        f"📌 <b>Tarif: 🔰 Free</b> ✅\n"
-        f"💰 Narxi: <b>0 so'm / oy</b>\n"
+        f"📌 <b>Tarif: 🔰 Free (Tekin)</b> ✅\n"
+        f"💰 Narxi: <b>0 so'm</b>\n"
         f"✨ Imkoniyatlar:\n"
-        f"> Profil soat: ✅\n\n"
-        
-        f"📌 <b>Tarif: ⏰ Standard</b>\n"
-        f"💰 Narxi: <b>1,000 so'm / oy</b>\n"
-        f"✨ Imkoniyatlar:\n"
-        f"> Profil soat: ✅\n"
-        f"> Reklamasiz: ✅\n\n"
-        
-        f"📌 <b>Tarif: ✨ Plus</b>\n"
-        f"💰 Narxi: <b>3,000 so'm / oy</b>\n"
-        f"✨ Imkoniyatlar:\n"
-        f"> Profil soat: ✅\n"
-        f"> Reklamasiz: ✅\n"
-        f"> Bioga soat: ✅\n"
-        f"> Soat fontlari: Ba'zi fontlar\n\n"
-        
-        f"📌 <b>Tarif: ⭐ Premium VIP</b>\n"
-        f"💰 Narxi: <b>7,000 so'm / oy</b>\n"
-        f"✨ Imkoniyatlar:\n"
-        f"> Profil soat: ✅\n"
-        f"> Reklamasiz: ✅\n"
-        f"> Bioga soat: ✅\n"
-        f"> Soat fontlari: Barcha 12+ fontlar ✅\n"
-        f"> VIP belgisi: ✅\n\n"
-
-        f"📌 <b>Tarif: 👑 Premium VIP (Butun umrga)</b>\n"
-        f"💰 Narxi: <b>15,000 so'm</b> <i>(Bir umrlik cheksiz VIP!)</i>\n"
-        f"✨ Imkoniyatlar:\n"
-        f"> Barcha VIP imkoniyatlar umrbod (15+ yil) amal qiladi ✅\n\n"
-        f"Tarif xarid qilish uchun pastdagi tugmalardan birini bosing:"
+        f"> Profil soat (faqat standart shrift): ✅\n"
+        f"> Soat fontlari va shaxsiy bio: ❌\n\n"
     )
 
-    buttons = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="⏰ Standard (1,000 so'm)", callback_data="buy_tariff:standard")],
-        [InlineKeyboardButton(text="✨ Plus (3,000 so'm)", callback_data="buy_tariff:plus")],
-        [InlineKeyboardButton(text="⭐ Premium VIP (7,000 so'm)", callback_data="buy_tariff:premium")],
-        [InlineKeyboardButton(text="👑 Premium VIP - Umrbod (15,000 so'm)", callback_data="buy_tariff:lifetime")]
-    ])
+    buttons_rows = []
+    for t in tariffs:
+        dur_label = format_duration_uz(t["duration_type"], t["duration_value"])
+        desc_line = f"> {html.escape(t['description'])}\n" if t["description"] else ""
+        text += (
+            f"📌 <b>Tarif: {html.escape(t['name'])}</b>\n"
+            f"💰 Narxi: <b>{t['price']:,} so'm / {dur_label}</b>\n"
+            f"{desc_line}"
+            f"> Barcha 20 ta soat fontlari: ✅\n"
+            f"> Shaxsiy bio (reklamasiz): ✅\n\n"
+        )
+        buttons_rows.append([
+            InlineKeyboardButton(
+                text=f"{t['name']} — {t['price']:,} so'm ({dur_label})",
+                callback_data=f"buy_tariff:{t['id']}"
+            )
+        ])
 
-    await message.answer(text, parse_mode="HTML", reply_markup=buttons)
+    if not tariffs:
+        text += "<i>Hozircha faol pullik tariflar mavjud emas.</i>\n"
+    else:
+        text += "👇 Xarid qilish uchun kerakli tarifni tanlang:"
+
+    await message.answer(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons_rows))
 
 @dp.callback_query(F.data.startswith("buy_tariff:"))
 async def buy_tariff_handler(callback: types.CallbackQuery):
-    tariff_key = callback.data.split(":")[1]
-    tariff = config.TARIFFS.get(tariff_key)
-    if not tariff:
-        await callback.answer("❌ Noma'lum tarif!")
+    try:
+        tariff_id = int(callback.data.split(":")[1])
+    except ValueError:
+        await callback.answer("❌ Noto'g'ri tarif!", show_alert=True)
+        return
+
+    tariff = get_tariff_by_id(tariff_id)
+    if not tariff or not tariff["is_active"]:
+        await callback.answer("❌ Ushbu tarif topilmadi yoki faol emas!", show_alert=True)
+        return
+
+    dur_label = format_duration_uz(tariff["duration_type"], tariff["duration_value"])
+    user_id = callback.from_user.id
+    user = get_user(user_id)
+    balance = user[7] if (user and len(user) > 7 and user[7]) else 0
+
+    text = (
+        f"🛍 <b>Tanlangan tarif: {html.escape(tariff['name'])}</b>\n"
+        f"⏱ Muddat: <b>{dur_label}</b>\n"
+        f"💰 To'lov summasi: <b>{tariff['price']:,} so'm</b>\n\n"
+        f"💳 <b>To'lov uchun karta rekvizitlari:</b>\n"
+        f"Karta raqami (nusxalash uchun bosing):\n"
+        f"<code>{config.PAYMENT_CARD}</code>\n"
+        f"👤 Karta egasi: <b>{config.PAYMENT_HOLDER}</b>\n\n"
+        f"1️⃣ Yuqoridagi kartaga <b>{tariff['price']:,} so'm</b> o'tkazing.\n"
+        f"2️⃣ <b>'✅ Chekni yuborish'</b> tugmasini bosib, to'lov cheki (rasm/skrinshot) ni yuboring.\n"
+        f"⚡️ Administrator tasdiqlashi bilan tarifingiz avtomatik faollashadi!"
+    )
+
+    buttons = [
+        [InlineKeyboardButton(text="📲 Click Ilovasida To'lash", url=config.CLICK_PAY_LINK)],
+        [InlineKeyboardButton(text="✅ Chekni yuborish (To'lov qildim)", callback_data=f"pay_check:{tariff_id}")]
+    ]
+    if balance >= tariff["price"]:
+        buttons.append([
+            InlineKeyboardButton(
+                text=f"💰 Balansdan to'lash ({balance:,} so'm)",
+                callback_data=f"pay_from_balance:{tariff_id}"
+            )
+        ])
+
+    await callback.answer()
+    await callback.message.answer(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+
+@dp.callback_query(F.data.startswith("pay_from_balance:"))
+async def pay_from_balance_handler(callback: types.CallbackQuery):
+    tariff_id = int(callback.data.split(":")[1])
+    tariff = get_tariff_by_id(tariff_id)
+    if not tariff or not tariff["is_active"]:
+        await callback.answer("❌ Tarif topilmadi!", show_alert=True)
         return
 
     user_id = callback.from_user.id
     user = get_user(user_id)
-    balance = user[7] if (user and len(user) > 7) else 0
-
+    balance = user[7] if (user and len(user) > 7 and user[7]) else 0
     if balance < tariff["price"]:
-        await callback.answer(f"❌ Balansingizda yetarli mablag' yo'q! (Kerak: {tariff['price']:,} so'm)", show_alert=True)
-        await callback.message.answer(
-            f"❌ <b>Mablag' yetarli emas!</b>\n\n"
-            f"Tarif narxi: <code>{tariff['price']:,} so'm</code>\n"
-            f"Sizning balansingiz: <code>{balance:,} so'm</code>\n\n"
-            f"Hisobingizni to'ldirish uchun <b>'Hisobni To'ldirish 💰'</b> tugmasini bosing.",
-            parse_mode="HTML"
-        )
+        await callback.answer("❌ Balansingizda mablag' yetarli emas!", show_alert=True)
         return
 
-    # Deduct balance and set VIP
-    conn = sqlite3.connect("users.db")
-    cursor = conn.cursor()
-    cursor.execute("UPDATE users SET balance = balance - ? WHERE user_id = ?", (tariff["price"], user_id))
-    conn.commit()
-    conn.close()
+    with get_db() as conn:
+        conn.execute("UPDATE users SET balance = balance - ? WHERE user_id = ?", (tariff["price"], user_id))
+        conn.commit()
 
     set_user_vip(user_id, days=tariff["days"])
-
-    days_str = "Umrbod (15+ yil)" if tariff["days"] > 1000 else f"{tariff['days']} kunga"
-    await callback.answer("🎉 Tarif muvaffaqiyatli xarid qilindi!", show_alert=True)
+    dur_label = format_duration_uz(tariff["duration_type"], tariff["duration_value"])
+    await callback.answer("🎉 Tarif muvaffaqiyatli faollashtirildi!", show_alert=True)
     await callback.message.answer(
-        f"🎉 <b>Tabriklaymiz! Siz '{tariff['name']}' tarifini muvaffaqiyatli xarid qildingiz!</b>\n\n"
-        f"👑 VIP imkoniyatlaringiz va barcha fontlar <b>{days_str}</b> faollashtirildi.",
+        f"🎉 <b>Tabriklaymiz! '{html.escape(tariff['name'])}' tarifi faollashtirildi!</b>\n\n"
+        f"👑 VIP imkoniyatlaringiz va barcha 20 ta font <b>{dur_label}</b> ({tariff['days']} kun) ga yoqildi.",
         parse_mode="HTML"
     )
 
@@ -649,117 +698,30 @@ async def menu_referral(message: types.Message):
 
     await message.answer(text, parse_mode="HTML")
 
-# --- HISOBNI TO'LDIRISH (CLICK & PAYME KARTA & AVTO-TO'LOV TIZIMI) ---
+# --- HISOBNI TO'LDIRISH (QO'LDA TO'LOV TIZIMI - MANUAL PAYMENT) ---
 @dp.message(F.text == "Hisobni To'ldirish 💰")
 async def menu_hisob_toldirish(message: types.Message, state: FSMContext):
     text = (
-        f"💰 <b>Hisobni To'ldirish (Click & Payme)</b>\n\n"
-        f"🔹 <b>Click va Payme orqali to'lov:</b>\n"
-        f"Karta raqamini nusxalash uchun ustiga bosing 👇\n"
+        f"💰 <b>Qo'lda To'lov (Click & Payme Karta)</b>\n\n"
+        f"🔹 <b>Karta rekvizitlari (nusxalash uchun bosing):</b>\n"
         f"💳 Karta: <code>{config.PAYMENT_CARD}</code>\n"
         f"👤 Egasi: <b>{config.PAYMENT_HOLDER}</b>\n\n"
-        f"1️⃣ Yuqoridagi kartaga Click yoki Payme orqali kerakli summani o'tkazing.\n"
+        f"1️⃣ Yuqoridagi kartaga Click yoki Payme orqali kerakli tarif summasini o'tkazing.\n"
         f"2️⃣ <b>'✅ To'lov qildim (Chek yuborish)'</b> tugmasini bosing va chek/skrinshotni yuboring.\n"
-        f"⚡️ Administrator tekshirib 1 daqiqada balansingizni to'ldiradi!"
+        f"💡 <i>Aniq tarifni tanlab to'lash uchun 'Tariflar 🛍' bo'limidan foydalanishingiz ham mumkin.</i>"
     )
 
     buttons_list = [
         [
             InlineKeyboardButton(text="📲 Click Ilovasida To'lash", url=config.CLICK_PAY_LINK),
-            InlineKeyboardButton(text="🔹 Click / Payme Qo'llanma", callback_data="pay_method:click")
+            InlineKeyboardButton(text="🔹 To'lov Qo'llanmasi", callback_data="pay_method:click")
         ],
         [
-            InlineKeyboardButton(text="⚡️ 1,000 so'm (Avto)", callback_data="send_invoice:1000"),
-            InlineKeyboardButton(text="⚡️ 3,000 so'm (Avto)", callback_data="send_invoice:3000")
-        ],
-        [
-            InlineKeyboardButton(text="⚡️ 7,000 so'm (Avto)", callback_data="send_invoice:7000"),
-            InlineKeyboardButton(text="⚡️ 15,000 so'm (Avto)", callback_data="send_invoice:15000")
-        ],
-        [
-            InlineKeyboardButton(text="✅ To'lov qildim (Chek yuborish)", callback_data="pay_check")
+            InlineKeyboardButton(text="✅ To'lov qildim (Chek yuborish)", callback_data="pay_check:0")
         ]
     ]
 
     await message.answer(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons_list))
-
-# --- TELEGRAM NATIVE INVOICE & AUTOMATIC PAYMENTS ---
-@dp.callback_query(F.data.startswith("send_invoice:"))
-async def send_invoice_handler(callback: types.CallbackQuery):
-    amount_som = int(callback.data.split(":")[1])
-    
-    if not config.PAYMENT_PROVIDER_TOKEN:
-        await callback.answer("💳 Kartaga to'lov qilib '✅ To'lov qildim' tugmasini bosing va chek yuboring!", show_alert=True)
-        return
-
-    prices = [
-        LabeledPrice(label=f"Hisobni to'ldirish ({amount_som:,} so'm)", amount=amount_som * 100)
-    ]
-
-    try:
-        await bot.send_invoice(
-            chat_id=callback.from_user.id,
-            title="Hisobni To'ldirish",
-            description=f"Telegram orqali {amount_som:,} so'm to'lovni amalga oshirish",
-            provider_token=config.PAYMENT_PROVIDER_TOKEN,
-            currency="UZS",
-            prices=prices,
-            start_parameter="soatbot-topup",
-            payload=f"topup:{callback.from_user.id}:{amount_som}"
-        )
-        await callback.answer()
-    except Exception as e:
-        logging.error(f"Invoice yuborishda xatolik: {e}")
-        await callback.answer("❌ Invoice yuborishda xatolik yuz berdi!", show_alert=True)
-
-# 2. To'lovdan oldingi tekshiruv (Pre-checkout query)
-@dp.pre_checkout_query()
-async def process_pre_checkout_query(pre_checkout_query: PreCheckoutQuery):
-    await bot.answer_pre_checkout_query(pre_checkout_query.id, ok=True)
-
-# 3. Muvaffaqiyatli avtomatik to'lovni qabul qilish va tasdiqlash
-@dp.message(F.successful_payment)
-async def process_successful_payment(message: types.Message):
-    payment_info = message.successful_payment
-    amount_som = payment_info.total_amount // 100
-    currency = payment_info.currency
-    payload = payment_info.invoice_payload
-
-    user_id = message.from_user.id
-
-    if payload.startswith("topup:"):
-        parts = payload.split(":")
-        top_amount = int(parts[2]) if len(parts) > 2 else amount_som
-        add_user_balance(user_id, top_amount)
-        await message.answer(
-            f"✅ <b>To'lov muvaffaqiyatli amalga oshirildi!</b>\n\n"
-            f"💵 Summa: <b>{top_amount:,} UZS</b>\n"
-            f"💰 Balansingizga muvaffaqiyatli qo'shildi!\n\n"
-            f"Endi 'Tariflar 🛍' bo'limidan VIP xarid qilishingiz mumkin.",
-            parse_mode="HTML",
-            reply_markup=get_main_reply_keyboard(user_id=user_id, username=message.from_user.username)
-        )
-    elif payload.startswith("tariff:"):
-        parts = payload.split(":")
-        t_key = parts[2]
-        tariff = config.TARIFFS.get(t_key, {"name": "VIP", "days": 30})
-        set_user_vip(user_id, days=tariff.get("days", 30))
-        await message.answer(
-            f"🎉 <b>To'lov muvaffaqiyatli amalga oshirildi!</b>\n\n"
-            f"👑 <b>'{tariff['name']}'</b> 30 kunlik VIP maqomi muvaffaqiyatli faollashtirildi!\n"
-            f"Barcha fontlar va imkoniyatlar siz uchun ochiq.",
-            parse_mode="HTML",
-            reply_markup=get_main_reply_keyboard(user_id=user_id, username=message.from_user.username)
-        )
-    else:
-        add_user_balance(user_id, amount_som)
-        await message.answer(
-            f"✅ <b>To'lov muvaffaqiyatli amalga oshirildi!</b>\n\n"
-            f"💵 Summa: <b>{amount_som:,} {currency}</b>\n"
-            f"💰 Balansingizga qo'shildi!",
-            parse_mode="HTML",
-            reply_markup=get_main_reply_keyboard(user_id=user_id, username=message.from_user.username)
-        )
 
 @dp.callback_query(F.data.startswith("pay_method:"))
 async def pay_method_handler(callback: types.CallbackQuery):
@@ -768,65 +730,86 @@ async def pay_method_handler(callback: types.CallbackQuery):
         f"1️⃣ <b>Click</b> yoki <b>Payme</b> ilovasini oching.\n"
         f"2️⃣ Karta raqami joyiga ushbu raqamni nusxalab kiriting:\n<code>{config.PAYMENT_CARD}</code>\n"
         f"3️⃣ Karta egasi: <b>{config.PAYMENT_HOLDER}</b> bo'lishini tekshiring.\n"
-        f"4️⃣ Kerakli summani (masalan 5,000 so'm) o'tkazing.\n"
+        f"4️⃣ Kerakli tarif summasini o'tkazing.\n"
         f"5️⃣ To'lov chekini skrinshot qilib <b>'✅ To'lov qildim'</b> tugmasi orqali yuboring!"
     )
     buttons = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📲 Click Ilovasida To'lash", url=config.CLICK_PAY_LINK)],
-        [InlineKeyboardButton(text="✅ To'lov qildim (Chek yuborish)", callback_data="pay_check")]
+        [InlineKeyboardButton(text="✅ To'lov qildim (Chek yuborish)", callback_data="pay_check:0")]
     ])
     await callback.message.edit_text(text, parse_mode="HTML", reply_markup=buttons)
 
-@dp.callback_query(F.data == "pay_check")
+@dp.callback_query(F.data.startswith("pay_check"))
 async def pay_check_handler(callback: types.CallbackQuery, state: FSMContext):
+    parts = callback.data.split(":")
+    tariff_id = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
     await state.set_state(PaymentState.waiting_for_check)
+    await state.update_data(selected_tariff_id=tariff_id)
+    await callback.answer()
     await callback.message.answer(
-        "🧾 <b>To'lov chekini yoki rasm-skrinshotini yuboring:</b>\n"
-        "<i>(Administrator tekshirib, VIP maqomingiz yoki balansingizni zudlik bilan faollashtiradi)</i>",
+        "🧾 <b>To'lov chekini (rasm, skrinshot yoki fayl) yuboring:</b>\n"
+        "<i>(Administrator tekshirib tasdiqlaganidan so'ng tarifingiz avtomatik faollashadi. Bekor qilish: /cancel)</i>",
         parse_mode="HTML"
     )
 
 @dp.message(PaymentState.waiting_for_check)
 async def process_payment_check(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    tariff_id = data.get("selected_tariff_id", 0)
     await state.clear()
+
     user_id = message.from_user.id
     user_display = html.escape(message.from_user.username or "yo_q")
     full_name = html.escape(message.from_user.full_name or "Foydalanuvchi")
 
-    admin_buttons = InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(text="⏰ Standard 1 oy (1,000 so'm)", callback_data=f"admin_grant_vip:{user_id}:30"),
-            InlineKeyboardButton(text="✨ Plus 1 oy (3,000 so'm)", callback_data=f"admin_grant_vip:{user_id}:30")
-        ],
-        [
-            InlineKeyboardButton(text="⭐ Premium VIP 1 oy (7,000 so'm)", callback_data=f"admin_grant_vip:{user_id}:30"),
-            InlineKeyboardButton(text="👑 Umrbod VIP (15,000 so'm)", callback_data=f"admin_grant_vip:{user_id}:5475")
-        ],
-        [
-            InlineKeyboardButton(text="⏱ Boshqa muddat/kun berish...", callback_data=f"admin_select_days:{user_id}")
-        ],
-        [
-            InlineKeyboardButton(text="➕ 1,000 SO'M", callback_data=f"admin_add_bal:{user_id}:1000"),
-            InlineKeyboardButton(text="➕ 3,000 SO'M", callback_data=f"admin_add_bal:{user_id}:3000")
-        ],
-        [
-            InlineKeyboardButton(text="➕ 7,000 SO'M", callback_data=f"admin_add_bal:{user_id}:7000"),
-            InlineKeyboardButton(text="➕ 15,000 SO'M", callback_data=f"admin_add_bal:{user_id}:15000")
-        ],
-        [
-            InlineKeyboardButton(text="❌ RAD ETISH (To'lov yetib kelmadi)", callback_data=f"admin_reject_pay:{user_id}")
-        ]
-    ])
+    tariff = get_tariff_by_id(tariff_id) if tariff_id else None
+    tariff_name = tariff["name"] if tariff else "Umumiy to'lov / Balans"
+    amount = tariff["price"] if tariff else 0
+    duration_days = tariff["days"] if tariff else 30
+    dur_label = format_duration_uz(tariff["duration_type"], tariff["duration_value"]) if tariff else "30 kun"
+
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO payment_requests (user_id, tariff_id, tariff_name, amount, duration_days, status, created_at)
+            VALUES (?, ?, ?, ?, ?, 'pending', ?)
+        """, (user_id, tariff_id if tariff else None, tariff_name, amount, duration_days, now_str))
+        conn.commit()
+        req_id = cursor.lastrowid
+
+    if tariff:
+        admin_buttons = InlineKeyboardMarkup(inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✅ Tasdiqlash (Approve)", callback_data=f"pay_approve:{req_id}"),
+                InlineKeyboardButton(text="❌ Rad etish (Reject)", callback_data=f"pay_reject:{req_id}")
+            ]
+        ])
+    else:
+        admin_buttons = InlineKeyboardMarkup(inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✅ Tasdiqlash (30 kun VIP)", callback_data=f"pay_approve:{req_id}"),
+                InlineKeyboardButton(text="❌ Rad etish (Reject)", callback_data=f"pay_reject:{req_id}")
+            ],
+            [
+                InlineKeyboardButton(text="⏱ Boshqa muddat berish...", callback_data=f"admin_select_days:{user_id}")
+            ]
+        ])
+
+    tariff_info_line = (
+        f"🛍 <b>Tarif:</b> {html.escape(tariff_name)} ({dur_label})\n"
+        f"💰 <b>Summa:</b> {amount:,} so'm\n"
+    ) if tariff else f"🛍 <b>Tur:</b> Umumiy to'lov cheki\n"
 
     admin_text = (
-        f"📥 <b>YANGI TO'LOV CHEKI KELDI!</b>\n\n"
+        f"📥 <b>YANGI TO'LOV CHEKI (#{req_id})</b>\n\n"
         f"👤 <b>Foydalanuvchi:</b> {full_name} (@{user_display})\n"
         f"🆔 <b>ID:</b> <code>{user_id}</code>\n"
+        f"{tariff_info_line}"
         f"📅 <b>Vaqt:</b> {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}\n\n"
-        f"<i>Hisobni tasdiqlash yoki VIP berish uchun pastdagi kerakli tugmani bosing:</i>"
+        f"<i>Tekshirib tasdiqlash yoki rad etish tugmasini bosing:</i>"
     )
 
-    # Fetch all stored admin chat IDs from database + memory set
     db_admins = set(get_admin_chats())
     target_admins = db_admins | ADMIN_CHAT_IDS
     if not target_admins:
@@ -836,17 +819,121 @@ async def process_payment_check(message: types.Message, state: FSMContext):
         try:
             if message.photo:
                 await bot.send_photo(admin_target, message.photo[-1].file_id, caption=admin_text, parse_mode="HTML", reply_markup=admin_buttons)
+            elif message.document:
+                await bot.send_document(admin_target, message.document.file_id, caption=admin_text, parse_mode="HTML", reply_markup=admin_buttons)
             else:
                 await bot.send_message(admin_target, admin_text + f"\n\nXabar: {html.escape(message.text or '')}", parse_mode="HTML", reply_markup=admin_buttons)
         except Exception as e:
             logging.error(f"Admin target {admin_target} ga to'lov cheki yuborishda xatolik: {e}")
 
     await message.answer(
-        "✅ <b>Chek qabul qilindi!</b>\n\n"
-        "Administrator chekni tekshirib, balansingiz yoki VIP maqomingizni tez orada faollashtiradi.",
+        "✅ <b>To'lov chekingiz adminga yuborildi!</b>\n\n"
+        "Administrator chekni tekshirib tasdiqlagandan so'ng tarifiingiz avtomatik faollashadi va sizga xabar keladi.",
         reply_markup=get_main_reply_keyboard(user_id=user_id, username=message.from_user.username),
         parse_mode="HTML"
     )
+
+# --- MANUAL PAYMENT APPROVE / REJECT ---
+@dp.callback_query(F.data.startswith("pay_approve:"))
+async def pay_approve_handler(callback: types.CallbackQuery):
+    if not is_admin(user_id=callback.from_user.id, username=callback.from_user.username):
+        await callback.answer("❌ Faqat adminlar tasdiqlashi mumkin!", show_alert=True)
+        return
+
+    req_id = int(callback.data.split(":")[1])
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT user_id, tariff_name, amount, duration_days, status FROM payment_requests WHERE id = ?",
+            (req_id,)
+        )
+        row = cursor.fetchone()
+        if not row:
+            await callback.answer("❌ To'lov so'rovi topilmadi!", show_alert=True)
+            return
+        target_user_id, tariff_name, amount, duration_days, status = row
+        if status != "pending":
+            await callback.answer("⚠️ Bu to'lov so'rovi allaqachon ko'rib chiqilgan!", show_alert=True)
+            return
+
+        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cursor.execute(
+            "UPDATE payment_requests SET status = 'approved', admin_id = ?, processed_at = ? WHERE id = ?",
+            (callback.from_user.id, now_str, req_id)
+        )
+        conn.commit()
+
+    set_user_vip(target_user_id, days=duration_days)
+    await callback.answer(f"✅ #{req_id} tasdiqlandi! Tarif faollashtirildi.")
+
+    admin_tag = f"@{callback.from_user.username}" if callback.from_user.username else str(callback.from_user.id)
+    status_suffix = f"\n\n✅ <b>TASDIQLANDI ({admin_tag}) — {html.escape(tariff_name)} ({duration_days} kun) FAOLLASHTIRILDI.</b>"
+    try:
+        if callback.message.photo or callback.message.document:
+            await callback.message.edit_caption(caption=(callback.message.caption or "") + status_suffix, parse_mode="HTML")
+        else:
+            await callback.message.edit_text(text=(callback.message.text or "") + status_suffix, parse_mode="HTML")
+    except Exception:
+        pass
+
+    try:
+        await bot.send_message(
+            target_user_id,
+            f"🎉 <b>To'lovingiz tasdiqlandi!</b>\n\n"
+            f"🛍 <b>Tarif:</b> {html.escape(tariff_name)}\n"
+            f"⏱ <b>Muddat:</b> {duration_days} kun\n\n"
+            f"👑 VIP imkoniyatlaringiz va barcha 20 ta font avtomatik faollashtirildi!",
+            parse_mode="HTML"
+        )
+    except Exception:
+        pass
+
+@dp.callback_query(F.data.startswith("pay_reject:"))
+async def pay_reject_handler(callback: types.CallbackQuery):
+    if not is_admin(user_id=callback.from_user.id, username=callback.from_user.username):
+        await callback.answer("❌ Faqat adminlar rad etishi mumkin!", show_alert=True)
+        return
+
+    req_id = int(callback.data.split(":")[1])
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT user_id, status FROM payment_requests WHERE id = ?", (req_id,))
+        row = cursor.fetchone()
+        if not row:
+            await callback.answer("❌ To'lov so'rovi topilmadi!", show_alert=True)
+            return
+        target_user_id, status = row
+        if status != "pending":
+            await callback.answer("⚠️ Bu to'lov so'rovi allaqachon ko'rib chiqilgan!", show_alert=True)
+            return
+
+        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cursor.execute(
+            "UPDATE payment_requests SET status = 'rejected', admin_id = ?, processed_at = ? WHERE id = ?",
+            (callback.from_user.id, now_str, req_id)
+        )
+        conn.commit()
+
+    await callback.answer("❌ To'lov rad etildi!")
+    admin_tag = f"@{callback.from_user.username}" if callback.from_user.username else str(callback.from_user.id)
+    status_suffix = f"\n\n❌ <b>RAD ETILDI ({admin_tag}).</b>"
+    try:
+        if callback.message.photo or callback.message.document:
+            await callback.message.edit_caption(caption=(callback.message.caption or "") + status_suffix, parse_mode="HTML")
+        else:
+            await callback.message.edit_text(text=(callback.message.text or "") + status_suffix, parse_mode="HTML")
+    except Exception:
+        pass
+
+    try:
+        await bot.send_message(
+            target_user_id,
+            f"❌ <b>To'lovingiz rad etildi.</b>\n\n"
+            f"Iltimos, to'lov chekini qayta tekshirib yuboring yoki administrator @{config.ADMIN_USERNAME} bilan bog'laning.",
+            parse_mode="HTML"
+        )
+    except Exception:
+        pass
 
 # --- ADMIN CONTROL ACTIONS ---
 @dp.callback_query(F.data.startswith("admin_grant_vip:"))
@@ -1531,7 +1618,7 @@ async def menu_name_handler(callback: types.CallbackQuery, state: FSMContext):
         f"• <b>Ism (First Name):</b> Siz yuboradigan ism/nik\n"
         f"• <b>Familya (Last Name):</b> Avto-soat (Masalan: <code>16:45</code>)\n"
         f"• <b>Bio (About):</b> Reklama matni\n\n"
-        f"Yangi ism/nik yuboring yoki asli holatiga qaytarish tugmasini bosing:"
+        f"✍️ Yangi ism/nik yozib yuboring — men uni 20+ xil chiroyli fontlarga o'girib beraman:"
     )
 
     buttons = InlineKeyboardMarkup(inline_keyboard=[
@@ -1543,17 +1630,30 @@ async def menu_name_handler(callback: types.CallbackQuery, state: FSMContext):
 
 @dp.message(CustomNameState.waiting_for_custom_name)
 async def process_custom_name(message: types.Message, state: FSMContext):
-    new_name = message.text.strip()
-    user_id = message.from_user.id
-    update_user_custom_name(user_id, new_name)
-
-    safe_name = html.escape(new_name)
-    await message.answer(
-        f"✅ <b>Yangi ism/nik saqlandi!</b>\n\n<code>{safe_name}</code>",
-        parse_mode="HTML",
-        reply_markup=get_main_reply_keyboard()
-    )
+    new_name = (message.text or "").strip()
+    if not new_name:
+        await message.answer("❌ Iltimos, ism yoki nikni matn ko'rinishida yuboring:")
+        return
     await state.clear()
+    user_id = message.from_user.id
+
+    styled_pairs = config.generate_styled_nicks(new_name)
+    all_variants = [new_name] + [styled for _, styled in styled_pairs]
+    TEMP_NICK_CACHE[user_id] = all_variants
+
+    buttons = [[InlineKeyboardButton(text=f"📝 Oddiy: {new_name}", callback_data="apply_nick:0")]]
+    for i in range(1, len(all_variants), 2):
+        row = [InlineKeyboardButton(text=f"✨ {all_variants[i]}", callback_data=f"apply_nick:{i}")]
+        if i + 1 < len(all_variants):
+            row.append(InlineKeyboardButton(text=f"✨ {all_variants[i + 1]}", callback_data=f"apply_nick:{i + 1}"))
+        buttons.append(row)
+
+    await message.answer(
+        f"✨ <b>'{html.escape(new_name)}' uchun tayyorlangan fontlar:</b>\n\n"
+        f"👇 Profilingizga o'rnatish uchun o'zingizga yoqqanini bosing:",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)
+    )
 
 @dp.callback_query(F.data == "reset_name")
 async def reset_name_handler(callback: types.CallbackQuery, state: FSMContext):
@@ -1652,15 +1752,9 @@ async def do_delete_handler(callback: types.CallbackQuery):
 
 
 
-# --- ADMIN PANEL HANDLERS ---
-@dp.message(F.text == "👑 Admin Panel")
-@dp.message(Command("admin"))
-async def admin_panel_handler(message: types.Message):
-    if not is_admin(user_id=message.from_user.id, username=message.from_user.username):
-        await message.answer("❌ Siz bot admini emassiz!", reply_markup=get_main_reply_keyboard(user_id=message.from_user.id, username=message.from_user.username))
-        return
-
-    admin_keyboard = InlineKeyboardMarkup(inline_keyboard=[
+def get_admin_main_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🛍 Tariflar Boshqaruvi", callback_data="admin_tariffs_menu")],
         [InlineKeyboardButton(text="👑 VIP / Tarif Berish (Vaqt Bilan)", callback_data="admin_grant_user_start")],
         [InlineKeyboardButton(text="➕ Umrbod VIP Qo'shish (Nik/Tel)", callback_data="admin_vip_add"), InlineKeyboardButton(text="➖ VIP O'chirish", callback_data="admin_vip_remove")],
         [InlineKeyboardButton(text="📋 VIP Ro'yxati", callback_data="admin_vip_list"), InlineKeyboardButton(text="📊 Bot Statistikasi", callback_data="admin_stats")],
@@ -1669,12 +1763,312 @@ async def admin_panel_handler(message: types.Message):
         [InlineKeyboardButton(text="📢 Reklama Yuborish (Broadcast)", callback_data="admin_broadcast")]
     ])
 
+# --- ADMIN PANEL HANDLERS ---
+@dp.message(F.text == "👑 Admin Panel")
+@dp.message(Command("admin"))
+async def admin_panel_handler(message: types.Message):
+    if not is_admin(user_id=message.from_user.id, username=message.from_user.username):
+        await message.answer("❌ Siz bot admini emassiz!", reply_markup=get_main_reply_keyboard(user_id=message.from_user.id, username=message.from_user.username))
+        return
+
     await message.answer(
         "👑 <b>ASOSIY ADMIN PANEL</b>\n\n"
         "Xush kelibsiz, Admin!\n"
-        "Quyidagi tugmalar orqali foydalanuvchilarga Tarif va Vaqt biriktirishingiz, so'rovnoma o'tkazishingiz, murojaatlarni boshqarishingiz yoki reklama yuborishingiz mumkin:",
+        "Quyidagi tugmalar orqali tariflarni boshqarishingiz, foydalanuvchilarga VIP berishingiz, so'rovnoma o'tkazishingiz, murojaatlarni ko'rishingiz yoki reklama yuborishingiz mumkin:",
         parse_mode="HTML",
-        reply_markup=admin_keyboard
+        reply_markup=get_admin_main_keyboard()
+    )
+
+@dp.callback_query(F.data == "admin_back_main")
+async def admin_back_main_handler(callback: types.CallbackQuery, state: FSMContext):
+    if not is_admin(user_id=callback.from_user.id, username=callback.from_user.username):
+        return
+    await state.clear()
+    await callback.answer()
+    await callback.message.edit_text(
+        "👑 <b>ASOSIY ADMIN PANEL</b>\n\nKerakli bo'limni tanlang:",
+        parse_mode="HTML",
+        reply_markup=get_admin_main_keyboard()
+    )
+
+# --- ADMIN TARIFF CRUD ---
+def _build_tariffs_admin_view():
+    tariffs = get_all_tariffs(only_active=False)
+    text = "🛍 <b>TARIFLAR BOSHQARUVI</b>\n\n"
+    buttons = [[InlineKeyboardButton(text="➕ Yangi tarif qo'shish", callback_data="admin_tariff_add")]]
+    if not tariffs:
+        text += "<i>Hozircha tariflar yo'q.</i>\n"
+    else:
+        for t in tariffs:
+            status_icon = "✅" if t["is_active"] else "⏸"
+            dur = format_duration_uz(t["duration_type"], t["duration_value"])
+            text += f"{status_icon} <b>#{t['id']} {html.escape(t['name'])}</b> — {t['price']:,} so'm ({dur})\n"
+            buttons.append([
+                InlineKeyboardButton(
+                    text=f"{status_icon} {t['name']} ({t['price']:,} so'm / {dur})",
+                    callback_data=f"admin_tariff_view:{t['id']}"
+                )
+            ])
+    buttons.append([InlineKeyboardButton(text="🔙 Orqaga", callback_data="admin_back_main")])
+    return text, InlineKeyboardMarkup(inline_keyboard=buttons)
+
+@dp.callback_query(F.data == "admin_tariffs_menu")
+async def admin_tariffs_menu_handler(callback: types.CallbackQuery, state: FSMContext):
+    if not is_admin(user_id=callback.from_user.id, username=callback.from_user.username):
+        return
+    await state.clear()
+    await callback.answer()
+    text, kb = _build_tariffs_admin_view()
+    await callback.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
+
+@dp.callback_query(F.data == "admin_tariff_add")
+async def admin_tariff_add_start(callback: types.CallbackQuery, state: FSMContext):
+    if not is_admin(user_id=callback.from_user.id, username=callback.from_user.username):
+        return
+    await state.set_state(TariffAdminState.waiting_for_name)
+    await callback.answer()
+    await callback.message.answer(
+        "➕ <b>Yangi tarif qo'shish (1/4)</b>\n\n"
+        "Tarif nomini kiriting (masalan: <code>VIP Gold</code>):\n"
+        "<i>(Bekor qilish uchun /cancel yozing)</i>",
+        parse_mode="HTML"
+    )
+
+@dp.message(TariffAdminState.waiting_for_name)
+async def admin_tariff_add_name(message: types.Message, state: FSMContext):
+    name = (message.text or "").strip()
+    if not name:
+        await message.answer("❌ Iltimos, tarif nomini matn ko'rinishida kiriting:")
+        return
+    await state.update_data(tariff_name=name)
+    await state.set_state(TariffAdminState.waiting_for_duration_type)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="📅 Kunlik (Day)", callback_data="tariff_dur_type:day"),
+            InlineKeyboardButton(text="🗓 Oylik (Month)", callback_data="tariff_dur_type:month"),
+            InlineKeyboardButton(text="📆 Yillik (Year)", callback_data="tariff_dur_type:year"),
+        ]
+    ])
+    await message.answer(
+        f"⏱ <b>Yangi tarif (2/4): {html.escape(name)}</b>\n\n"
+        "Muddat turini tanlang:",
+        parse_mode="HTML",
+        reply_markup=kb
+    )
+
+@dp.callback_query(TariffAdminState.waiting_for_duration_type, F.data.startswith("tariff_dur_type:"))
+async def admin_tariff_add_dur_type(callback: types.CallbackQuery, state: FSMContext):
+    dur_type = callback.data.split(":")[1]
+    await state.update_data(duration_type=dur_type)
+    await state.set_state(TariffAdminState.waiting_for_duration_value)
+    type_uz = {"day": "kun", "month": "oy", "year": "yil"}.get(dur_type, "oy")
+    await callback.answer()
+    await callback.message.edit_text(
+        f"🔢 <b>Yangi tarif (3/4)</b>\n\n"
+        f"Necha <b>{type_uz}</b> amal qilishini raqamda kiriting (masalan: <code>1</code>, <code>7</code>, <code>12</code>):",
+        parse_mode="HTML"
+    )
+
+@dp.message(TariffAdminState.waiting_for_duration_value)
+async def admin_tariff_add_dur_val(message: types.Message, state: FSMContext):
+    raw = (message.text or "").strip()
+    if not raw.isdigit() or int(raw) <= 0:
+        await message.answer("❌ Iltimos, 0 dan katta butun son kiriting (masalan: 1, 7, 30):")
+        return
+    await state.update_data(duration_value=int(raw))
+    await state.set_state(TariffAdminState.waiting_for_price)
+    await message.answer(
+        "💰 <b>Yangi tarif (4/4)</b>\n\n"
+        "Tarif narxini so'mda kiriting (masalan: <code>5000</code>):",
+        parse_mode="HTML"
+    )
+
+@dp.message(TariffAdminState.waiting_for_price)
+async def admin_tariff_add_price(message: types.Message, state: FSMContext):
+    raw = (message.text or "").replace(" ", "").replace(",", "").strip()
+    if not raw.isdigit() or int(raw) < 0:
+        await message.answer("❌ Iltimos, narxni faqat raqamlarda kiriting (masalan: 5000):")
+        return
+    price = int(raw)
+    data = await state.get_data()
+    await state.clear()
+
+    name = data["tariff_name"]
+    dur_type = data["duration_type"]
+    dur_val = data["duration_value"]
+    new_id = create_tariff(name=name, price=price, duration_type=dur_type, duration_value=dur_val)
+    dur_label = format_duration_uz(dur_type, dur_val)
+
+    await message.answer(
+        f"✅ <b>Yangi tarif qo'shildi (#{new_id})!</b>\n\n"
+        f"🏷 <b>Nomi:</b> {html.escape(name)}\n"
+        f"⏱ <b>Muddat:</b> {dur_label} ({calculate_tariff_days(dur_type, dur_val)} kun)\n"
+        f"💰 <b>Narxi:</b> {price:,} so'm",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🛍 Tariflar ro'yxati", callback_data="admin_tariffs_menu")]
+        ])
+    )
+
+@dp.callback_query(F.data.startswith("admin_tariff_view:"))
+async def admin_tariff_view_handler(callback: types.CallbackQuery, state: FSMContext):
+    if not is_admin(user_id=callback.from_user.id, username=callback.from_user.username):
+        return
+    await state.clear()
+    tariff_id = int(callback.data.split(":")[1])
+    t = get_tariff_by_id(tariff_id)
+    if not t:
+        await callback.answer("❌ Tarif topilmadi!", show_alert=True)
+        return
+    await callback.answer()
+    dur_label = format_duration_uz(t["duration_type"], t["duration_value"])
+    status_text = "✅ Faol" if t["is_active"] else "⏸ Nofaol"
+    toggle_label = "⏸ Nofaol qilish" if t["is_active"] else "✅ Faollashtirish"
+
+    text = (
+        f"🛍 <b>Tarif #{t['id']}: {html.escape(t['name'])}</b>\n\n"
+        f"💰 <b>Narxi:</b> {t['price']:,} so'm\n"
+        f"⏱ <b>Muddat:</b> {dur_label} ({t['days']} kun)\n"
+        f"📌 <b>Holati:</b> {status_text}"
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="✏️ Nomini tahrirlash", callback_data=f"admin_tariff_edit_name:{tariff_id}"),
+            InlineKeyboardButton(text="💰 Narxini tahrirlash", callback_data=f"admin_tariff_edit_price:{tariff_id}")
+        ],
+        [
+            InlineKeyboardButton(text="⏱ Muddatini tahrirlash", callback_data=f"admin_tariff_edit_dur:{tariff_id}"),
+            InlineKeyboardButton(text=toggle_label, callback_data=f"admin_tariff_toggle:{tariff_id}")
+        ],
+        [InlineKeyboardButton(text="🗑 Tarifni o'chirish", callback_data=f"admin_tariff_delete:{tariff_id}")],
+        [InlineKeyboardButton(text="🔙 Tariflar ro'yxati", callback_data="admin_tariffs_menu")]
+    ])
+    await callback.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
+
+@dp.callback_query(F.data.startswith("admin_tariff_toggle:"))
+async def admin_tariff_toggle_handler(callback: types.CallbackQuery, state: FSMContext):
+    if not is_admin(user_id=callback.from_user.id, username=callback.from_user.username):
+        return
+    tariff_id = int(callback.data.split(":")[1])
+    t = get_tariff_by_id(tariff_id)
+    if not t:
+        await callback.answer("❌ Tarif topilmadi!", show_alert=True)
+        return
+    update_tariff(tariff_id, is_active=0 if t["is_active"] else 1)
+    await admin_tariff_view_handler(callback, state)
+
+@dp.callback_query(F.data.startswith("admin_tariff_delete:"))
+async def admin_tariff_delete_handler(callback: types.CallbackQuery):
+    if not is_admin(user_id=callback.from_user.id, username=callback.from_user.username):
+        return
+    tariff_id = int(callback.data.split(":")[1])
+    delete_tariff(tariff_id)
+    await callback.answer("🗑 Tarif o'chirildi!", show_alert=True)
+    text, kb = _build_tariffs_admin_view()
+    await callback.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
+
+@dp.callback_query(F.data.startswith("admin_tariff_edit_name:"))
+async def admin_tariff_edit_name_start(callback: types.CallbackQuery, state: FSMContext):
+    if not is_admin(user_id=callback.from_user.id, username=callback.from_user.username):
+        return
+    tariff_id = int(callback.data.split(":")[1])
+    await state.set_state(TariffAdminState.editing_name)
+    await state.update_data(edit_tariff_id=tariff_id)
+    await callback.answer()
+    await callback.message.answer("✏️ Yangi tarif nomini kiriting (Bekor qilish: /cancel):")
+
+@dp.message(TariffAdminState.editing_name)
+async def admin_tariff_edit_name_save(message: types.Message, state: FSMContext):
+    name = (message.text or "").strip()
+    if not name:
+        await message.answer("❌ Iltimos, matn kiriting:")
+        return
+    data = await state.get_data()
+    tariff_id = data["edit_tariff_id"]
+    await state.clear()
+    update_tariff(tariff_id, name=name)
+    await message.answer(
+        f"✅ Tarif nomi <b>{html.escape(name)}</b> ga o'zgartirildi!",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🛍 Tarifga qaytish", callback_data=f"admin_tariff_view:{tariff_id}")]
+        ])
+    )
+
+@dp.callback_query(F.data.startswith("admin_tariff_edit_price:"))
+async def admin_tariff_edit_price_start(callback: types.CallbackQuery, state: FSMContext):
+    if not is_admin(user_id=callback.from_user.id, username=callback.from_user.username):
+        return
+    tariff_id = int(callback.data.split(":")[1])
+    await state.set_state(TariffAdminState.editing_price)
+    await state.update_data(edit_tariff_id=tariff_id)
+    await callback.answer()
+    await callback.message.answer("💰 Yangi narxni so'mda kiriting (masalan: 5000):")
+
+@dp.message(TariffAdminState.editing_price)
+async def admin_tariff_edit_price_save(message: types.Message, state: FSMContext):
+    raw = (message.text or "").replace(" ", "").replace(",", "").strip()
+    if not raw.isdigit() or int(raw) < 0:
+        await message.answer("❌ Iltimos, faqat raqam kiriting:")
+        return
+    price = int(raw)
+    data = await state.get_data()
+    tariff_id = data["edit_tariff_id"]
+    await state.clear()
+    update_tariff(tariff_id, price=price)
+    await message.answer(
+        f"✅ Tarif narxi <b>{price:,} so'm</b> ga o'zgartirildi!",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🛍 Tarifga qaytish", callback_data=f"admin_tariff_view:{tariff_id}")]
+        ])
+    )
+
+@dp.callback_query(F.data.startswith("admin_tariff_edit_dur:"))
+async def admin_tariff_edit_dur_start(callback: types.CallbackQuery, state: FSMContext):
+    if not is_admin(user_id=callback.from_user.id, username=callback.from_user.username):
+        return
+    tariff_id = int(callback.data.split(":")[1])
+    await state.set_state(TariffAdminState.editing_duration_type)
+    await state.update_data(edit_tariff_id=tariff_id)
+    await callback.answer()
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="📅 Kunlik (Day)", callback_data="edit_dur_type:day"),
+            InlineKeyboardButton(text="🗓 Oylik (Month)", callback_data="edit_dur_type:month"),
+            InlineKeyboardButton(text="📆 Yillik (Year)", callback_data="edit_dur_type:year"),
+        ]
+    ])
+    await callback.message.answer("⏱ Yangi muddat turini tanlang:", reply_markup=kb)
+
+@dp.callback_query(TariffAdminState.editing_duration_type, F.data.startswith("edit_dur_type:"))
+async def admin_tariff_edit_dur_type(callback: types.CallbackQuery, state: FSMContext):
+    dur_type = callback.data.split(":")[1]
+    await state.update_data(edit_duration_type=dur_type)
+    await state.set_state(TariffAdminState.editing_duration_value)
+    type_uz = {"day": "kun", "month": "oy", "year": "yil"}.get(dur_type, "oy")
+    await callback.answer()
+    await callback.message.edit_text(f"🔢 Necha <b>{type_uz}</b> bo'lishini raqamda kiriting:", parse_mode="HTML")
+
+@dp.message(TariffAdminState.editing_duration_value)
+async def admin_tariff_edit_dur_save(message: types.Message, state: FSMContext):
+    raw = (message.text or "").strip()
+    if not raw.isdigit() or int(raw) <= 0:
+        await message.answer("❌ Iltimos, 0 dan katta butun son kiriting:")
+        return
+    dur_val = int(raw)
+    data = await state.get_data()
+    tariff_id = data["edit_tariff_id"]
+    dur_type = data["edit_duration_type"]
+    await state.clear()
+    update_tariff(tariff_id, duration_type=dur_type, duration_value=dur_val)
+    dur_label = format_duration_uz(dur_type, dur_val)
+    await message.answer(
+        f"✅ Tarif muddati <b>{dur_label}</b> ga o'zgartirildi!",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🛍 Tarifga qaytish", callback_data=f"admin_tariff_view:{tariff_id}")]
+        ])
     )
 
 # --- SHIKOYAT VA TAKLIFLAR (USER SIDE) ---

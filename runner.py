@@ -124,6 +124,51 @@ def init_db():
                 UNIQUE(survey_id, user_id)
             )
         """)
+
+        # Dinamik tariflar jadvali
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS tariffs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                price INTEGER NOT NULL,
+                duration_type TEXT NOT NULL DEFAULT 'month',
+                duration_value INTEGER NOT NULL DEFAULT 1,
+                description TEXT DEFAULT '',
+                is_active INTEGER DEFAULT 1,
+                created_at TEXT
+            )
+        """)
+
+        # Qo'lda to'lov so'rovlari jadvali
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS payment_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                tariff_id INTEGER,
+                tariff_name TEXT,
+                amount INTEGER NOT NULL DEFAULT 0,
+                duration_days INTEGER NOT NULL DEFAULT 30,
+                status TEXT DEFAULT 'pending',
+                admin_id INTEGER,
+                created_at TEXT,
+                processed_at TEXT
+            )
+        """)
+
+        cursor.execute("SELECT COUNT(*) FROM tariffs")
+        if cursor.fetchone()[0] == 0:
+            now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            default_tariffs = [
+                ("Standard ⏰", 1000, "month", 1, "Reklamasiz avto-soat", 1, now_str),
+                ("Plus ✨", 3000, "month", 1, "Bioga soat va chiroyli fontlar", 1, now_str),
+                ("Premium VIP ⭐", 7000, "month", 1, "Barcha 20 ta font + Reklamasiz + VIP", 1, now_str),
+                ("Umrbod VIP 👑", 15000, "year", 15, "15 yillik cheksiz VIP imkoniyatlar", 1, now_str),
+            ]
+            cursor.executemany("""
+                INSERT INTO tariffs (name, price, duration_type, duration_value, description, is_active, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, default_tariffs)
+
         conn.commit()
 
 def add_admin_chat(user_id: int):
@@ -168,10 +213,90 @@ def get_active_users() -> List[Tuple]:
     for uid, sess, font_st, bio, name, is_vip, vip_exp in rows:
         user_is_vip = check_user_vip_status(uid, is_vip, vip_exp)
         if not user_is_vip:
-            font_st = "bold"
+            font_st = "standard"
             bio = config.DEFAULT_BIO
         sanitized_rows.append((uid, sess, font_st, bio, name))
     return sanitized_rows
+
+def calculate_tariff_days(duration_type: str, duration_value: int) -> int:
+    val = max(1, int(duration_value))
+    if duration_type == "day":
+        return val
+    if duration_type == "year":
+        return val * 365
+    return val * 30
+
+def format_duration_uz(duration_type: str, duration_value: int) -> str:
+    if duration_type == "day":
+        return f"{duration_value} kun"
+    if duration_type == "year":
+        return f"{duration_value} yil"
+    return f"{duration_value} oy"
+
+def _row_to_tariff(row) -> dict:
+    return {
+        "id": row[0],
+        "name": row[1],
+        "price": row[2],
+        "duration_type": row[3],
+        "duration_value": row[4],
+        "description": row[5] or "",
+        "is_active": row[6],
+        "days": calculate_tariff_days(row[3], row[4]),
+    }
+
+def get_all_tariffs(only_active: bool = True) -> List[dict]:
+    init_db()
+    with get_db() as conn:
+        cursor = conn.cursor()
+        if only_active:
+            cursor.execute(
+                "SELECT id, name, price, duration_type, duration_value, description, is_active FROM tariffs WHERE is_active = 1 ORDER BY price ASC, id ASC"
+            )
+        else:
+            cursor.execute(
+                "SELECT id, name, price, duration_type, duration_value, description, is_active FROM tariffs ORDER BY id ASC"
+            )
+        return [_row_to_tariff(r) for r in cursor.fetchall()]
+
+def get_tariff_by_id(tariff_id: int):
+    init_db()
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id, name, price, duration_type, duration_value, description, is_active FROM tariffs WHERE id = ?",
+            (tariff_id,)
+        )
+        row = cursor.fetchone()
+        return _row_to_tariff(row) if row else None
+
+def create_tariff(name: str, price: int, duration_type: str, duration_value: int, description: str = "") -> int:
+    init_db()
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO tariffs (name, price, duration_type, duration_value, description, is_active, created_at)
+            VALUES (?, ?, ?, ?, ?, 1, ?)
+        """, (name, price, duration_type, duration_value, description, now_str))
+        conn.commit()
+        return cursor.lastrowid
+
+def update_tariff(tariff_id: int, **fields):
+    allowed = {"name", "price", "duration_type", "duration_value", "description", "is_active"}
+    updates = {k: v for k, v in fields.items() if k in allowed and v is not None}
+    if not updates:
+        return
+    set_clause = ", ".join(f"{k} = ?" for k in updates)
+    values = list(updates.values()) + [tariff_id]
+    with get_db() as conn:
+        conn.execute(f"UPDATE tariffs SET {set_clause} WHERE id = ?", values)
+        conn.commit()
+
+def delete_tariff(tariff_id: int):
+    with get_db() as conn:
+        conn.execute("DELETE FROM tariffs WHERE id = ?", (tariff_id,))
+        conn.commit()
 
 def deactivate_user(user_id: int):
     with get_db() as conn:
