@@ -132,10 +132,9 @@ TARIFFS = {
 }
 
 ADMIN_USERNAME = "dasturchi_8"
-PAYMENT_CARD = "5440810311492044"  # Click va Payme to'lovi uchun karta raqami (bo'shliqsiz, nusxalash oson bo'lishi uchun)
+PAYMENT_CARD = "5440810311492044"  # Payme orqali qo'lda to'lov uchun karta raqami
 PAYMENT_CARD_DISPLAY = "5440 8103 1149 2044"
 PAYMENT_HOLDER = "Muslima Qurbonova"   # Karta egasining ismi
-CLICK_PAY_LINK = "https://my.click.uz/transfer/5440810311492044"  # Click ilovasida to'lash havolasi
 
 # Qo'lda to'lov tizimi (Manual Payment)
 # To'lov cheklari admin panel/chat orqali tasdiqlanadi.

@@ -642,7 +642,6 @@ async def buy_tariff_handler(callback: types.CallbackQuery):
     )
 
     buttons = [
-        [InlineKeyboardButton(text="📲 Click Ilovasida To'lash", url=config.CLICK_PAY_LINK)],
         [InlineKeyboardButton(text="✅ Chekni yuborish (To'lov qildim)", callback_data=f"pay_check:{tariff_id}")]
     ]
     if balance >= tariff["price"]:
@@ -722,19 +721,18 @@ async def menu_referral(message: types.Message):
 @dp.message(F.text == "Hisobni To'ldirish 💰")
 async def menu_hisob_toldirish(message: types.Message, state: FSMContext):
     text = (
-        f"💰 <b>Qo'lda To'lov (Click & Payme Karta)</b>\n\n"
+        f"💰 <b>Qo'lda To'lov (Payme karta orqali)</b>\n\n"
         f"🔹 <b>Karta rekvizitlari (nusxalash uchun bosing):</b>\n"
         f"💳 Karta: <code>{config.PAYMENT_CARD}</code>\n"
         f"👤 Egasi: <b>{config.PAYMENT_HOLDER}</b>\n\n"
-        f"1️⃣ Yuqoridagi kartaga Click yoki Payme orqali kerakli tarif summasini o'tkazing.\n"
+        f"1️⃣ Payme ilovasi orqali yuqoridagi kartaga kerakli tarif summasini o'tkazing.\n"
         f"2️⃣ <b>'✅ To'lov qildim (Chek yuborish)'</b> tugmasini bosing va chek/skrinshotni yuboring.\n"
         f"💡 <i>Aniq tarifni tanlab to'lash uchun 'Tariflar 🛍' bo'limidan foydalanishingiz ham mumkin.</i>"
     )
 
     buttons_list = [
         [
-            InlineKeyboardButton(text="📲 Click Ilovasida To'lash", url=config.CLICK_PAY_LINK),
-            InlineKeyboardButton(text="🔹 To'lov Qo'llanmasi", callback_data="pay_method:click")
+            InlineKeyboardButton(text="🔹 To'lov Qo'llanmasi", callback_data="pay_method:payme")
         ],
         [
             InlineKeyboardButton(text="✅ To'lov qildim (Chek yuborish)", callback_data="pay_check:0")
@@ -746,15 +744,14 @@ async def menu_hisob_toldirish(message: types.Message, state: FSMContext):
 @dp.callback_query(F.data.startswith("pay_method:"))
 async def pay_method_handler(callback: types.CallbackQuery):
     text = (
-        f"💳 <b>Click yoki Payme Orqali To'lov Qilish Qo'llanmasi:</b>\n\n"
-        f"1️⃣ <b>Click</b> yoki <b>Payme</b> ilovasini oching.\n"
+        f"💳 <b>Payme Orqali To'lov Qilish Qo'llanmasi:</b>\n\n"
+        f"1️⃣ <b>Payme</b> ilovasini oching.\n"
         f"2️⃣ Karta raqami joyiga ushbu raqamni nusxalab kiriting:\n<code>{config.PAYMENT_CARD}</code>\n"
         f"3️⃣ Karta egasi: <b>{config.PAYMENT_HOLDER}</b> bo'lishini tekshiring.\n"
         f"4️⃣ Kerakli tarif summasini o'tkazing.\n"
         f"5️⃣ To'lov chekini skrinshot qilib <b>'✅ To'lov qildim'</b> tugmasi orqali yuboring!"
     )
     buttons = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📲 Click Ilovasida To'lash", url=config.CLICK_PAY_LINK)],
         [InlineKeyboardButton(text="✅ To'lov qildim (Chek yuborish)", callback_data="pay_check:0")]
     ])
     await callback.message.edit_text(text, parse_mode="HTML", reply_markup=buttons)
