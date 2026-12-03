@@ -30,7 +30,7 @@ from aiogram.types import (
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.client.session.aiohttp import AiohttpSession
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from pyrogram import Client
 from pyrogram.errors import (
     SessionPasswordNeeded as PyroSessionPasswordNeeded,
@@ -88,6 +88,7 @@ class AdminState(StatesGroup):
     waiting_for_vip_add = State()
     waiting_for_vip_remove = State()
     waiting_for_broadcast = State()
+    waiting_for_user_message = State()
     waiting_for_user_target = State()
     waiting_for_custom_days = State()
     waiting_for_custom_months = State()
@@ -214,7 +215,12 @@ def get_user(user_id: int, username: str = None):
                     
     return user
 
-def register_or_get_user(user_id: int, username: str = None, referrer_id: int = None):
+def register_or_get_user(
+    user_id: int,
+    username: str = None,
+    referrer_id: int = None,
+    full_name: str = None
+):
     init_db()
     with get_db() as conn:
         cursor = conn.cursor()
@@ -226,9 +232,12 @@ def register_or_get_user(user_id: int, username: str = None, referrer_id: int = 
             is_new = True
             is_vip = 1 if (username and config.is_vip_account(username=username)) else 0
             cursor.execute("""
-                INSERT INTO users (user_id, is_active, font_style, is_vip, referred_by, balance, referral_count)
-                VALUES (?, 1, 'bold', ?, ?, 0, 0)
-            """, (user_id, is_vip, referrer_id if referrer_id != user_id else None))
+                INSERT INTO users (
+                    user_id, is_active, font_style, is_vip, referred_by,
+                    balance, referral_count, username, full_name
+                )
+                VALUES (?, 1, 'bold', ?, ?, 0, 0, ?, ?)
+            """, (user_id, is_vip, referrer_id if referrer_id != user_id else None, username, full_name))
             conn.commit()
 
             if referrer_id and referrer_id != user_id:
@@ -244,6 +253,12 @@ def register_or_get_user(user_id: int, username: str = None, referrer_id: int = 
                         cursor.execute("UPDATE users SET is_vip = 1, vip_expiry = ? WHERE user_id = ?", (expiry, referrer_id))
                         conn.commit()
                         asyncio.create_task(notify_referrer_vip_granted(referrer_id))
+        else:
+            cursor.execute(
+                "UPDATE users SET username = ?, full_name = ? WHERE user_id = ?",
+                (username, full_name, user_id)
+            )
+            conn.commit()
 
     return get_user(user_id, username), is_new
 
@@ -376,7 +391,12 @@ async def start_handler(message: types.Message, command: CommandObject, state: F
         except ValueError:
             pass
 
-    user, is_new = register_or_get_user(user_id, username=message.from_user.username, referrer_id=referrer_id)
+    user, is_new = register_or_get_user(
+        user_id,
+        username=message.from_user.username,
+        referrer_id=referrer_id,
+        full_name=message.from_user.full_name
+    )
 
     current_time = get_tashkent_time_str()
     font_style = user[4] if (user and len(user) > 4 and user[4]) else "bold"
@@ -1758,6 +1778,7 @@ def get_admin_main_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="👑 VIP / Tarif Berish (Vaqt Bilan)", callback_data="admin_grant_user_start")],
         [InlineKeyboardButton(text="➕ Umrbod VIP Qo'shish (Nik/Tel)", callback_data="admin_vip_add"), InlineKeyboardButton(text="➖ VIP O'chirish", callback_data="admin_vip_remove")],
         [InlineKeyboardButton(text="📋 VIP Ro'yxati", callback_data="admin_vip_list"), InlineKeyboardButton(text="📊 Bot Statistikasi", callback_data="admin_stats")],
+        [InlineKeyboardButton(text="👥 Foydalanuvchilar", callback_data="admin_users_page:0")],
         [InlineKeyboardButton(text="📩 Shikoyat va Murojaatlar", callback_data="admin_complaints_menu")],
         [InlineKeyboardButton(text="📊 So'rovnoma Yaratish (Poll)", callback_data="admin_survey_menu")],
         [InlineKeyboardButton(text="📢 Reklama Yuborish (Broadcast)", callback_data="admin_broadcast")]
@@ -2888,6 +2909,133 @@ async def admin_stats_handler(callback: types.CallbackQuery):
         f"👑 <b>VIP maqomdagi foydalanuvchilar:</b> {vip_users} ta\n"
     )
     await callback.message.edit_text(text, parse_mode="HTML")
+
+def build_admin_users_keyboard(rows, page: int, total_users: int) -> InlineKeyboardMarkup:
+    buttons = []
+    for user_id, username, full_name, is_vip, is_active in rows:
+        display_name = (full_name or (f"@{username}" if username else "Ismi yo'q")).strip()
+        if username and full_name:
+            display_name = f"{display_name} (@{username})"
+        if len(display_name) > 32:
+            display_name = display_name[:29] + "..."
+        status = "👑" if is_vip else ("🟢" if is_active else "⚪")
+        buttons.append([
+            InlineKeyboardButton(
+                text=f"{status} {display_name} · {user_id}",
+                callback_data=f"admin_user_msg:{user_id}"
+            )
+        ])
+
+    last_page = max(0, (total_users - 1) // 8)
+    navigation = []
+    if page > 0:
+        navigation.append(InlineKeyboardButton(text="⬅️ Oldingi", callback_data=f"admin_users_page:{page - 1}"))
+    if page < last_page:
+        navigation.append(InlineKeyboardButton(text="Keyingi ➡️", callback_data=f"admin_users_page:{page + 1}"))
+    if navigation:
+        buttons.append(navigation)
+    buttons.append([InlineKeyboardButton(text="🔙 Admin panel", callback_data="admin_back_main")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+@dp.callback_query(F.data.startswith("admin_users_page:"))
+async def admin_users_page_handler(callback: types.CallbackQuery, state: FSMContext):
+    if not is_admin(user_id=callback.from_user.id, username=callback.from_user.username):
+        await callback.answer("❌ Ruxsat yo'q!", show_alert=True)
+        return
+
+    try:
+        page = max(0, int(callback.data.split(":", 1)[1]))
+    except (ValueError, IndexError):
+        await callback.answer("❌ Ro'yxat sahifasi noto'g'ri.", show_alert=True)
+        return
+
+    await state.clear()
+    with get_db() as conn:
+        total_users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        last_page = max(0, (total_users - 1) // 8)
+        page = min(page, last_page)
+        rows = conn.execute(
+            """
+            SELECT user_id, username, full_name, is_vip, is_active
+            FROM users
+            ORDER BY user_id DESC
+            LIMIT 8 OFFSET ?
+            """,
+            (page * 8,)
+        ).fetchall()
+
+    text = f"👥 <b>BOT FOYDALANUVCHILARI</b>\nJami: <b>{total_users}</b> ta"
+    if total_users:
+        text += f"\nSahifa: {page + 1}/{last_page + 1}\n\nXabar yuborish uchun foydalanuvchini tanlang:"
+    else:
+        text += "\n\nHozircha foydalanuvchilar yo'q."
+
+    await callback.answer()
+    await callback.message.edit_text(
+        text,
+        parse_mode="HTML",
+        reply_markup=build_admin_users_keyboard(rows, page, total_users)
+    )
+
+@dp.callback_query(F.data.startswith("admin_user_msg:"))
+async def admin_user_message_start(callback: types.CallbackQuery, state: FSMContext):
+    if not is_admin(user_id=callback.from_user.id, username=callback.from_user.username):
+        await callback.answer("❌ Ruxsat yo'q!", show_alert=True)
+        return
+
+    try:
+        target_user_id = int(callback.data.split(":", 1)[1])
+    except (ValueError, IndexError):
+        await callback.answer("❌ Foydalanuvchi ID noto'g'ri.", show_alert=True)
+        return
+
+    with get_db() as conn:
+        target_exists = conn.execute(
+            "SELECT 1 FROM users WHERE user_id = ?", (target_user_id,)
+        ).fetchone()
+    if not target_exists:
+        await callback.answer("❌ Foydalanuvchi topilmadi.", show_alert=True)
+        return
+
+    await state.set_state(AdminState.waiting_for_user_message)
+    await state.update_data(target_user_id=target_user_id)
+    await callback.answer()
+    await callback.message.edit_text(
+        f"💬 <b>{target_user_id}</b> foydalanuvchisiga yuboriladigan xabarni (matn, rasm yoki video) yuboring.\n"
+        "Bekor qilish uchun /cancel yozing."
+    )
+
+@dp.message(AdminState.waiting_for_user_message)
+async def process_admin_user_message(message: types.Message, state: FSMContext):
+    if not is_admin(user_id=message.from_user.id, username=message.from_user.username):
+        await state.clear()
+        return
+
+    data = await state.get_data()
+    target_user_id = data.get("target_user_id")
+    if not target_user_id:
+        await state.clear()
+        await message.answer("❌ Qabul qiluvchi aniqlanmadi. Admin paneldan qayta urinib ko'ring.")
+        return
+
+    with get_db() as conn:
+        target_exists = conn.execute(
+            "SELECT 1 FROM users WHERE user_id = ?", (target_user_id,)
+        ).fetchone()
+    if not target_exists:
+        await state.clear()
+        await message.answer("❌ Foydalanuvchi ro'yxatda topilmadi.")
+        return
+
+    try:
+        await message.copy_to(chat_id=target_user_id)
+    except TelegramAPIError:
+        logging.exception("Foydalanuvchi %s ga admin xabarini yuborib bo'lmadi", target_user_id)
+        await message.answer("❌ Xabar yuborilmadi. Foydalanuvchi botni bloklagan bo'lishi mumkin.")
+        return
+
+    await state.clear()
+    await message.answer(f"✅ Xabar {target_user_id} foydalanuvchisiga yuborildi.")
 
 @dp.callback_query(F.data == "admin_broadcast")
 async def admin_broadcast_handler(callback: types.CallbackQuery, state: FSMContext):

@@ -46,7 +46,9 @@ def init_db():
                 referral_count INTEGER DEFAULT 0,
                 referred_by INTEGER,
                 vip_expiry TEXT,
-                is_blocked INTEGER DEFAULT 0
+                is_blocked INTEGER DEFAULT 0,
+                username TEXT,
+                full_name TEXT
             )
         """)
         
@@ -69,6 +71,10 @@ def init_db():
             cursor.execute("ALTER TABLE users ADD COLUMN vip_expiry TEXT")
         if "is_blocked" not in columns:
             cursor.execute("ALTER TABLE users ADD COLUMN is_blocked INTEGER DEFAULT 0")
+        if "username" not in columns:
+            cursor.execute("ALTER TABLE users ADD COLUMN username TEXT")
+        if "full_name" not in columns:
+            cursor.execute("ALTER TABLE users ADD COLUMN full_name TEXT")
 
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS admin_chats (
